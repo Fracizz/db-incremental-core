@@ -2,17 +2,9 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Framework-independent MySQL/MariaDB incremental backup and restore planning, extracted from NEMPanel. Supports Python 3.11+ with no runtime dependencies.
+Plan which MySQL or MariaDB binlogs to capture, then validate and order the backup chain before restoring it. Extracted from NEMPanel for Python 3.11+, with zero runtime dependencies.
 
-## Features and scope
-
-- Parse binlog coordinates from dump snapshots instead of using a later server position as the full-backup baseline.
-- Plan a fixed incremental interval `[start, end)` and check log availability, coordinate order, and rotation policy.
-- Decide whether to use an incremental or full backup based on chain depth, age, and coordinate availability.
-- Validate restore chains: full-backup root, parent relationships, chain IDs, source database, successful status, and continuous coordinates.
-- Generate vendor-specific binlog reader arguments for MySQL and MariaDB without connection details or credentials.
-
-The library returns plans and arguments. The calling application handles database connections, archive integrity checks, command execution, authorization, auditing, and task records. The planner does not execute mysqlbinlog or restore SQL.
+[Download the wheel](https://github.com/Fracizz/db-incremental-core/releases/latest) · [Backup example](#incremental-backup-example) · [Restore example](#restore-chain-example) · [API](#public-api)
 
 ## Installation
 
@@ -84,6 +76,16 @@ assert [point.id for point in restore] == [1, 2]
 `archive` is an archive identifier supplied by the caller. The planner does not inspect archive contents. Before executing a restore, the caller must verify that every archive exists and passes integrity checks.
 
 Incremental ROW events contain the source database name, so incremental chains can only be restored to a database with the same name. Use an empty database on another instance to avoid writing to the source database. Full-only restores may use a different database name.
+
+## Features and scope
+
+- Parse binlog coordinates from dump snapshots instead of using a later server position as the full-backup baseline.
+- Plan a fixed incremental interval `[start, end)` and check log availability, coordinate order, and rotation policy.
+- Decide whether to use an incremental or full backup based on chain depth, age, and coordinate availability.
+- Validate restore chains: full-backup root, parent relationships, chain IDs, source database, successful status, and continuous coordinates.
+- Generate vendor-specific binlog reader arguments for MySQL and MariaDB without connection details or credentials.
+
+The library returns plans and arguments. The calling application handles database connections, archive integrity checks, command execution, authorization, auditing, and task records. The planner does not execute mysqlbinlog or restore SQL.
 
 ## Public API
 

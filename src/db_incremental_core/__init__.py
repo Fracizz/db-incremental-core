@@ -2,6 +2,8 @@
 
 from .core import (
     BackupPoint,
+    BinlogRead,
+    plan_database_reads,
     BinlogPosition,
     IncrementalChainBrokenError,
     IncrementalPlan,
@@ -13,10 +15,13 @@ from .core import (
     plan_restore,
     positions_contiguous,
     validate_restore_target,
+    verify_row_events,
 )
 
 __all__ = [
     "BackupPoint",
+    "BinlogRead",
+    "plan_database_reads",
     "BinlogPosition",
     "IncrementalChainBrokenError",
     "IncrementalPlan",
@@ -28,4 +33,5 @@ __all__ = [
     "plan_restore",
     "positions_contiguous",
     "validate_restore_target",
+    "verify_row_events",
 ]

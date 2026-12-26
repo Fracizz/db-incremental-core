@@ -11,7 +11,7 @@ Plan which MySQL or MariaDB binlogs to capture, then validate and order the back
 Download the wheel from [Releases](https://github.com/Fracizz/db-incremental-core/releases), then install it:
 
 ```bash
-python -m pip install --no-index ./db_incremental_core-0.1.1-py3-none-any.whl
+python -m pip install --no-index ./db_incremental_core-0.1.4-py3-none-any.whl
 ```
 
 Alternatively, clone the repository and install from source. Build dependencies use the Aliyun PyPI mirror:
@@ -52,6 +52,36 @@ assert args == [
 ```
 
 The caller must supply `available_files` in server binlog order. The planner relies on this list; it does not query the server or independently verify the completeness of its logs.
+
+## Reading one MySQL database
+
+Filtering by the default database alone can miss a fully qualified `CREATE TABLE`. This simulated page keeps the table definition for `shop`, skips a drop in another database, and preserves the order of the remaining events.
+
+```python
+from db_incremental_core import BinlogPosition, plan_database_reads, plan_incremental_backup
+
+name = "mysql-bin.000001"
+plan = plan_incremental_backup(
+    BinlogPosition(name, 100), BinlogPosition(name, 220),
+    available_files=[name], allow_rotation=False,
+)
+events = [
+    (name, 100, "Query", 1, 150, "CREATE TABLE shop.items (id INT)"),
+    (name, 150, "Query", 1, 180, "DROP TABLE other.old_items"),
+    (name, 180, "Table_map", 1, 200, ""),
+    (name, 200, "Write_rows", 1, 220, ""),
+]
+reads = plan_database_reads(plan, {}, lambda file, pos: events, database="shop")
+assert [(r.plan.start.position, r.plan.end.position, r.table_ddl) for r in reads] == [
+    (100, 150, True), (180, 220, False),
+]
+```
+
+In production, `read_page(file, pos)` must return one ordered, unfiltered page of six-column `SHOW BINLOG EVENTS` rows starting at the requested position. For intervals spanning multiple files, pass the byte size of each file except the last in the `sizes` mapping.
+
+- Process each range in order. Start with `build_binlog_read_args("mysql", read.plan)` and add `--database=shop` for row events. Omit that filter only for ranges marked `table_ddl=True`.
+- The planner accepts a subset of standalone, single-table `CREATE TABLE`, `ALTER TABLE`, and `DROP TABLE` statements with an identifiable database. Ambiguous statements, unknown events, and gaps raise `IncrementalChainBrokenError`. Stop or start a new full backup in that case. Publish the archive only after all reads succeed.
+- If the interval contains only DDL for other databases, the planner returns an empty range at the original end position. Record an empty increment and advance the checkpoint. For row-only validation on MariaDB, pass `database=None` to reject DDL.
 
 ## Restore chain example
 
@@ -98,13 +128,20 @@ The library returns plans and arguments. The calling application handles databas
 | `parse_snapshot_position(output)` | Parse SOURCE / MASTER coordinates from a snapshot; return `None` when absent |
 | `decide_backup_mode(...)` | Return an incremental/full decision and a Chinese explanation; raise a chain error when automatic full fallback is disabled |
 | `plan_incremental_backup(...)` | Validate the interval and log list, then return an incremental plan |
+| `BinlogRead` | A read plan and a `table_ddl` flag for single-table DDL |
+| `plan_database_reads(plan, sizes, read_page, *, database)` | Return ordered read ranges for a database |
+| `verify_row_events(plan, sizes, read_page)` | Validate a row-only interval and reject DDL or gaps |
 | `binlog_reader_flags(db_type)` | Return vendor-specific remote binlog reader flags |
 | `build_binlog_read_args(db_type, plan)` | Return reader arguments without credentials |
 | `plan_restore(...)` | Validate a restore chain and return its nodes in restore order |
 | `positions_contiguous(configs, ...)` | Check coordinate continuity for legacy dictionary records |
 | `validate_restore_target(...)` | Reject database renaming for incremental restores |
 
-The conservative policy in `decide_backup_mode` switches to a full backup when the binlog filename changes. Callers that support rotation can use `allow_rotation=True` in the planning functions and must record the complete `files` list for restore nodes spanning multiple logs.
+### Rotation and upgrade notes
+
+`decide_backup_mode` treats log rotation as a broken chain by default. To opt in, pass `allow_rotation=True` during mode selection, interval planning, and restore. After mode selection, call `plan_incremental_backup` with the current server log list and store the complete `plan.files` in `BackupPoint.files`.
+
+When upgrading from 0.1.1, check legacy dictionary records. Even with rotation enabled, `positions_contiguous` now returns `False` for a cross-file interval if `binlog_files` is missing or its first and last filenames do not match the interval endpoints.
 
 ## Development and validation
 

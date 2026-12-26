@@ -11,7 +11,7 @@
 从本仓库的 [Releases](https://github.com/Fracizz/db-incremental-core/releases) 下载 wheel 后安装：
 
 ```bash
-python -m pip install --no-index ./db_incremental_core-0.1.1-py3-none-any.whl
+python -m pip install --no-index ./db_incremental_core-0.1.4-py3-none-any.whl
 ```
 
 也可以克隆源码后安装。构建依赖使用阿里云源：
@@ -52,6 +52,36 @@ assert args == [
 ```
 
 `available_files` 必须由调用方提供，并按服务端 binlog 顺序排列；规划器以这份清单为依据，不自行查询或证明服务端日志完整性。
+
+## MySQL 按库读取示例
+
+只按默认库过滤可能漏掉显式指定库名的建表语句。下面用一页模拟事件展示如何保留 `shop` 的建表语句、跳过另一个库的删表语句，再按原顺序读取行事件。
+
+```python
+from db_incremental_core import BinlogPosition, plan_database_reads, plan_incremental_backup
+
+name = "mysql-bin.000001"
+plan = plan_incremental_backup(
+    BinlogPosition(name, 100), BinlogPosition(name, 220),
+    available_files=[name], allow_rotation=False,
+)
+events = [
+    (name, 100, "Query", 1, 150, "CREATE TABLE shop.items (id INT)"),
+    (name, 150, "Query", 1, 180, "DROP TABLE other.old_items"),
+    (name, 180, "Table_map", 1, 200, ""),
+    (name, 200, "Write_rows", 1, 220, ""),
+]
+reads = plan_database_reads(plan, {}, lambda file, pos: events, database="shop")
+assert [(r.plan.start.position, r.plan.end.position, r.table_ddl) for r in reads] == [
+    (100, 150, True), (180, 220, False),
+]
+```
+
+实际接入时，`read_page(file, pos)` 从指定位置开始，按顺序返回一页未经筛选的 `SHOW BINLOG EVENTS` 六列记录。跨文件时，第二个参数 `sizes` 需提供末文件之前各文件的字节数。
+
+- 按顺序处理每个区间，使用 `build_binlog_read_args("mysql", read.plan)` 生成基础参数。调用方须为行事件添加 `--database=shop`，只有 `table_ddl=True` 的区间才省略该参数。
+- 仅支持能确认归属的独立单表 DDL，包括部分 `CREATE TABLE`、`ALTER TABLE` 和 `DROP TABLE`。遇到无法判定的语句、未知事件或区间缺口时会抛出 `IncrementalChainBrokenError`。此时应停止或重建全量基线。所有区间都读取成功后才能发布归档。
+- 如果区间内只有其他库的 DDL，返回的空区间起止坐标都等于原终点。记录空增量并推进坐标即可。MariaDB 建议使用 `database=None` 校验纯行事务，遇到 DDL 时停止。
 
 ## 恢复链示例
 
@@ -98,13 +128,20 @@ assert [point.id for point in restore] == [1, 2]
 | `parse_snapshot_position(output)` | 解析快照里的 SOURCE / MASTER 坐标；缺失返回 `None` |
 | `decide_backup_mode(...)` | 返回是否执行增量及中文原因；禁止自动转全量时可抛出断链异常 |
 | `plan_incremental_backup(...)` | 检查区间和日志清单，返回增量计划 |
+| `BinlogRead` | 读取区间及标记单表 DDL 的 `table_ddl` 字段 |
+| `plan_database_reads(plan, sizes, read_page, *, database)` | 按事件顺序返回指定库的读取区间 |
+| `verify_row_events(plan, sizes, read_page)` | 校验纯行事务区间，拒绝 DDL 和不连续事件 |
 | `binlog_reader_flags(db_type)` | 返回厂商对应的远程读取参数 |
 | `build_binlog_read_args(db_type, plan)` | 返回不包含凭据的读取参数列表 |
 | `plan_restore(...)` | 校验恢复链，返回按恢复顺序排列的节点元组 |
 | `positions_contiguous(configs, ...)` | 兼容旧字典记录的坐标连续性检查 |
 | `validate_restore_target(...)` | 拒绝增量恢复时改名目标库 |
 
-`decide_backup_mode` 的保守策略遇到 binlog 文件变化会转全量；需要允许轮转的调用方可使用规划函数的 `allow_rotation=True`，同时为跨文件恢复节点保存完整 `files` 清单。
+### 跨文件增量与升级注意事项
+
+`decide_backup_mode` 默认将轮转视为断链。支持轮转的调用方可在决策、区间规划和恢复时显式传入 `allow_rotation=True`。决策通过后仍须调用 `plan_incremental_backup` 核对服务端当前日志清单，并将完整的 `plan.files` 保存到 `BackupPoint.files`。
+
+从 0.1.1 升级时请检查旧字典记录。即使允许轮转，跨文件节点缺少 `binlog_files` 清单或清单首尾与起止文件不符时，`positions_contiguous` 也会返回 `False`。
 
 ## 开发与验证
 
